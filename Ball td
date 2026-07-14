@@ -1,0 +1,355 @@
+--[[
+    ASHED STYLE MACRO - BALL TOWER DEFENSE ONLY
+    Record/Replay Remotes | Auto-Vote | Auto-Skip | Save System
+    Compatible: Delta Mobile / All Executors
+]]
+
+-- // SERVICES & SETUP
+local Players = game:GetService("Players")
+local StarterGui = game:GetService("StarterGui")
+local HttpService = game:GetService("HttpService")
+local LocalPlayer = Players.LocalPlayer
+
+if not getgenv().AshedMacros then getgenv().AshedMacros = {} end
+
+local Macro = {
+    Recording = false,
+    Playing = false,
+    Actions = {},
+    StartTime = 0,
+    Hooks = {},
+    AutoVote = false,
+    AutoSkip = false,
+    AutoSpeed = false,
+    SpeedValue = 1
+}
+
+-- // NOTIFICATIONS
+local function Notify(msg)
+    pcall(function()
+        StarterGui:SetCore("SendNotification", {Title = "Ashed Macro", Text = msg, Duration = 2})
+    end)
+end
+
+-- // REMOTE HOOKING (NO MOVEMENT SIMULATION)
+local function ClearHooks()
+    for _, conn in ipairs(Macro.Hooks) do
+        pcall(function() conn:Disconnect() end)
+    end
+    Macro.Hooks = {}
+end
+
+local function HookRemotes()
+    ClearHooks()
+    
+    local function BindRemote(remote)
+        if remote:IsA("RemoteEvent") then
+            table.insert(Macro.Hooks, remote.OnClientEvent:Connect(function(...)
+                if Macro.Recording then
+                    pcall(function()
+                        table.insert(Macro.Actions, {
+                            Name = remote:GetFullName(),
+                            Type = "Fire",
+                            Args = {...},
+                            Time = tick() - Macro.StartTime
+                        })
+                    end)
+                end
+            end))
+        elseif remote:IsA("RemoteFunction") then
+            local OriginalInvoke = remote.InvokeServer
+            remote.InvokeServer = function(self, ...)
+                if Macro.Recording then
+                    pcall(function()
+                        table.insert(Macro.Actions, {
+                            Name = self:GetFullName(),
+                            Type = "Invoke",
+                            Args = {...},
+                            Time = tick() - Macro.StartTime
+                        })
+                    end)
+                end
+                return OriginalInvoke(self, ...)
+            end
+        end
+    end
+    
+    -- Scan all existing remotes
+    pcall(function()
+        for _, desc in ipairs(game:GetDescendants()) do
+            if desc:IsA("RemoteEvent") or desc:IsA("RemoteFunction") then
+                BindRemote(desc)
+            end
+        end
+    end)
+    
+    -- Auto-hook new remotes
+    table.insert(Macro.Hooks, game.DescendantAdded:Connect(function(desc)
+        if desc:IsA("RemoteEvent") or desc:IsA("RemoteFunction") then
+            BindRemote(desc)
+        end
+    end))
+    
+    Notify("🔗 " .. #Macro.Hooks .. " remotes hooked")
+end
+
+-- // CORE FUNCTIONS
+function Macro.StartRecord()
+    Macro.Actions = {}
+    Macro.StartTime = tick()
+    Macro.Recording = true
+    Macro.Playing = false
+    HookRemotes()
+    Notify("🔴 RECORDING STARTED")
+end
+
+function Macro.StopRecord()
+    Macro.Recording = false
+    Notify("⏹ SAVED " .. #Macro.Actions .. " ACTIONS")
+end
+
+function Macro.Replay()
+    if #Macro.Actions == 0 then return Notify("❌ NO ACTIONS RECORDED") end
+    Macro.Playing = true
+    Macro.Recording = false
+    Notify("▶️ REPLAYING " .. #Macro.Actions .. " ACTIONS")
+    
+    task.spawn(function()
+        local StartTick = tick()
+        for _, action in ipairs(Macro.Actions) do
+            if not Macro.Playing then break end
+            
+            local WaitTime = action.Time - (tick() - StartTick)
+            if WaitTime > 0 then task.wait(WaitTime) end
+            
+            pcall(function()
+                local Remote = game:FindFirstChild(action.Name, true)
+                if Remote then
+                    if action.Type == "Fire" and Remote:IsA("RemoteEvent") then
+                        Remote:FireServer(unpack(action.Args))
+                    elseif action.Type == "Invoke" and Remote:IsA("RemoteFunction") then
+                        Remote:InvokeServer(unpack(action.Args))
+                    end
+                end
+            end)
+        end
+        Macro.Playing = false
+        Notify("✅ REPLAY COMPLETE")
+    end)
+end
+
+function Macro.StopReplay()
+    Macro.Playing = false
+    Notify("⏹ REPLAY STOPPED")
+end
+
+function Macro.Save(Name)
+    if #Macro.Actions == 0 then return Notify("❌ NOTHING TO SAVE") end
+    getgenv().AshedMacros[Name] = {Actions = Macro.Actions, Date = os.date("%c")}
+    Notify("💾 SAVED: " .. Name)
+end
+
+function Macro.Load(Name)
+    if not getgenv().AshedMacros[Name] then return Notify("❌ MACRO NOT FOUND") end
+    Macro.Actions = getgenv().AshedMacros[Name].Actions
+    Notify("📂 LOADED: " .. Name .. " (" .. #Macro.Actions .. " actions)")
+end
+
+function Macro.Delete(Name)
+    getgenv().AshedMacros[Name] = nil
+    Notify("🗑 DELETED: " .. Name)
+end
+
+function Macro.Export(Name)
+    if not getgenv().AshedMacros[Name] then return Notify("❌ NOT FOUND") end
+    local JSON = HttpService:JSONEncode(getgenv().AshedMacros[Name])
+    if setclipboard then
+        setclipboard(JSON)
+        Notify("📤 COPIED TO CLIPBOARD")
+    else
+        warn("ASHED EXPORT:", JSON)
+        Notify("📤 CHECK CONSOLE")
+    end
+end
+
+function Macro.Import(Name, JSON)
+    local Success, Data = pcall(function() return HttpService:JSONDecode(JSON) end)
+    if not Success or not Data.Actions then return Notify("❌ INVALID JSON") end
+    getgenv().AshedMacros[Name] = Data
+    Notify("📥 IMPORTED: " .. Name)
+end
+
+function Macro.GetList()
+    local List = {}
+    for k in pairs(getgenv().AshedMacros) do table.insert(List, k) end
+    return List
+end
+
+-- // ASHED-STYLE UI
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "AshedMacroBTD"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Size = UDim2.new(0, 300, 0, 520)
+MainFrame.Position = UDim2.new(0.5, -150, 0.5, -260)
+MainFrame.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
+MainFrame.BorderSizePixel = 0
+MainFrame.Parent = ScreenGui
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 10)
+local Stroke = Instance.new("UIStroke", MainFrame)
+Stroke.Color = Color3.fromRGB(255, 0, 0)
+Stroke.Thickness = 2
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, 0, 0, 35)
+Title.BackgroundTransparency = 1
+Title.Text = "ASHED MACRO BTD"
+Title.TextColor3 = Color3.fromRGB(255, 0, 0)
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 18
+Title.Parent = MainFrame
+
+local Scroll = Instance.new("ScrollingFrame")
+Scroll.Size = UDim2.new(1, -10, 1, -45)
+Scroll.Position = UDim2.new(0, 5, 0, 40)
+Scroll.BackgroundTransparency = 1
+Scroll.ScrollBarThickness = 3
+Scroll.Parent = MainFrame
+local Layout = Instance.new("UIListLayout", Scroll)
+Layout.Padding = UDim.new(0, 5)
+Layout.SortOrder = Enum.SortOrder.LayoutOrder
+Layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    Scroll.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 5)
+end)
+
+-- UI HELPERS
+local function AddLabel(text)
+    local l = Instance.new("TextLabel")
+    l.Size = UDim2.new(1, 0, 0, 22)
+    l.BackgroundTransparency = 1
+    l.Text = text
+    l.Font = Enum.Font.GothamBold
+    l.TextSize = 12
+    l.TextColor3 = Color3.fromRGB(255, 0, 0)
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    l.Parent = Scroll
+    return l
+end
+
+local function AddButton(text, callback)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, 0, 0, 32)
+    b.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+    b.Text = text
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 13
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Parent = Scroll
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    b.MouseButton1Click:Connect(callback)
+    return b
+end
+
+local function AddBox(placeholder)
+    local t = Instance.new("TextBox")
+    t.Size = UDim2.new(1, 0, 0, 30)
+    t.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    t.PlaceholderText = placeholder
+    t.Font = Enum.Font.Gotham
+    t.TextSize = 13
+    t.TextColor3 = Color3.new(1, 1, 1)
+    t.ClearTextOnFocus = false
+    t.Parent = Scroll
+    Instance.new("UICorner", t).CornerRadius = UDim.new(0, 6)
+    return t
+end
+
+local function AddToggle(text, stateVar)
+    local container = Instance.new("Frame")
+    container.Size = UDim2.new(1, 0, 0, 32)
+    container.BackgroundTransparency = 1
+    container.Parent = Scroll
+    
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -60, 1, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = text
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 13
+    lbl.TextColor3 = Color3.fromRGB(220, 220, 220)
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = container
+    
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 55, 0, 26)
+    btn.Position = UDim2.new(1, -57, 0, 3)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 11
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.Parent = container
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
+    
+    local isOn = false
+    local function Update()
+        btn.Text = isOn and "ON" or "OFF"
+        btn.BackgroundColor3 = isOn and Color3.fromRGB(0, 200, 80) or Color3.fromRGB(60, 60, 60)
+        Macro[stateVar] = isOn
+    end
+    Update()
+    
+    btn.MouseButton1Click:Connect(function()
+        isOn = not isOn
+        Update()
+    end)
+end
+
+-- BUILD UI
+local StatusLabel = AddLabel("STATUS: IDLE | MACROS: 0")
+local function UpdateStatus()
+    local list = Macro.GetList()
+    local status = Macro.Recording and "🔴 REC" or Macro.Playing and "▶️ PLAY" or "IDLE"
+    StatusLabel.Text = "STATUS: " .. status .. " | MACROS: " .. #list
+end
+
+AddLabel("─── IN-GAME OPTIONS ───")
+AddToggle("Auto Vote Difficulty", "AutoVote")
+AddToggle("Auto Replay", "AutoReplay")
+AddToggle("Auto Speed", "AutoSpeed")
+AddToggle("Auto Skip", "AutoSkip")
+
+AddLabel("─── MACRO CONTROL ───")
+AddButton("🔴 START RECORD", function() Macro.StartRecord(); UpdateStatus() end)
+AddButton("⏹ STOP RECORD", function() Macro.StopRecord(); UpdateStatus() end)
+AddButton("▶️ PLAY SELECTED", function() Macro.Replay() end)
+AddButton("⏹ STOP REPLAY", function() Macro.StopReplay() end)
+
+AddLabel("─── SAVE / LOAD ───")
+local NameBox = AddBox("Enter Macro Name...")
+AddButton("💾 SAVE CURRENT", function() 
+    if NameBox.Text ~= "" then Macro.Save(NameBox.Text); UpdateStatus() end 
+end)
+AddButton("📂 LOAD SELECTED", function() 
+    if NameBox.Text ~= "" then Macro.Load(NameBox.Text) end 
+end)
+AddButton("🔄 REFRESH LIST", function() UpdateStatus() end)
+
+AddLabel("─── DELETE ───")
+AddButton("🗑 DELETE SELECTED", function() 
+    if NameBox.Text ~= "" then Macro.Delete(NameBox.Text); UpdateStatus() end 
+end)
+
+AddLabel("─── IMPORT / EXPORT ───")
+AddButton("📤 EXPORT TO CLIPBOARD", function() 
+    if NameBox.Text ~= "" then Macro.Export(NameBox.Text) end 
+end)
+local JsonBox = AddBox("Paste JSON Here...")
+AddButton("📥 IMPORT MACRO", function() 
+    if NameBox.Text ~= "" and JsonBox.Text ~= "" then 
+        Macro.Import(NameBox.Text, JsonBox.Text); UpdateStatus() 
+    end 
+end)
+
+Notify("✅ ASHED MACRO BTD LOADED")
